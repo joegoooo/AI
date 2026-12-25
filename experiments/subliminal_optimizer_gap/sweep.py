@@ -51,6 +51,9 @@ def build() -> dict[str, list[Run]]:
         "finer": grid("finer", opt=["sgd", "sgdm"], lr=[0.5, 0.7, 1.4, 2.0]),
         # SGD with exactly one weight matrix turned up.
         "knob": grid("knob", opt="sgd", lr=BASE_LR, mult=[f"{t}={c}" for t in ("W1", "W2", "Wa") for c in (3, 10, 30, 100)]),
+        # Also added later: every layer near its own stability limit, with and without momentum.
+        "combo": grid("combo", opt="sgd", lr=BASE_LR, mult=["W1=30,W2=3", "W1=30,W2=3,Wa=0.3"])
+        + grid("combo", opt="sgdm", lr=1.0, mult=["W1=10", "W1=30", "W1=30,W2=3"]),
         "freeze": grid("freeze", opt="adam", lr=[3e-4, 1e-3], freeze=["W1,b1", "W2,b2", "Wa,ba"]),
         # Same questions when the teacher itself was trained with SGD.
         "teacher": [
