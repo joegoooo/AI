@@ -73,6 +73,9 @@ def build() -> dict[str, list[Run]]:
         )
     # Prediction 8: at N = 1024 Adam itself falls behind. Does speeding up its first layer alone restore transfer?
     jobs["adamknob"] = grid("adamknob", few, width=1024, opt="adam", lr=[1e-4, 3e-4], mult=["W1=3", "W1=10", "W1=30"])
+    # Prediction 9: is the wide Adam student misled by gradient noise? Four times the batch, same number of steps.
+    jobs["batch"] = grid("batch", few, width=1024, batch=1024, opt="adam", lr=[3e-4, 1e-3]) + boosted(
+        "batch", lrs=(10.0,), seeds=few, base=BASE_LR * 256 / 1024, width=1024, batch=1024)
     jobs["width256"] = boosted("width", width=256)
     for n in WIDTHS:
         jobs[f"width{n}"] = (
