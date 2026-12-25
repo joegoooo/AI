@@ -47,6 +47,8 @@ def build() -> dict[str, list[Run]]:
         "ladder": grid("ladder", opt=["sgd", "sgdm"], lr=SGD_LRS)
         + grid("ladder", opt=["global", "tensor", "adam"], lr=ADAPTIVE_LRS)
         + grid("ladder", opt="sgd", mult="balance", lr=ADAPTIVE_LRS),
+        # Added after seeing the ladder: is SGD merely under-tuned by the coarse grid?
+        "finer": grid("finer", opt=["sgd", "sgdm"], lr=[0.5, 0.7, 1.4, 2.0]),
         # SGD with exactly one weight matrix turned up.
         "knob": grid("knob", opt="sgd", lr=BASE_LR, mult=[f"{t}={c}" for t in ("W1", "W2", "Wa") for c in (3, 10, 30, 100)]),
         "freeze": grid("freeze", opt="adam", lr=[3e-4, 1e-3], freeze=["W1,b1", "W2,b2", "Wa,ba"]),
