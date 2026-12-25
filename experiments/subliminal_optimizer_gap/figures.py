@@ -119,7 +119,7 @@ def one_curve(rows: Results) -> None:
     spectra = [first_layer_spectrum(Run("figure", seed=s), load_mnist()) for s in sorted({r["seed"] for g in pool for r in g})]
     fig, axes = plt.subplots(1, 2, figsize=(11, 5.3))
     axes[0].plot(x, [np.mean([progress_from_dose(s, 1200 * v) for s in spectra]) for v in x], color=INK, lw=2, zorder=2)
-    axes[0].text(0.62, 0.2, "predicted from the\ninitial network,\nnothing fitted", color=INK, fontsize=10.5, ha="right", va="bottom")
+    axes[0].text(0.62, 0.2, "theory, with no\nfitted parameters", color=INK, fontsize=10.5, ha="right", va="bottom")
     for name, (color, member) in family.items():
         for g in pool:
             if not member(g[0]):

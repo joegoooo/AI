@@ -3,7 +3,7 @@
 Curvature means the Gauss-Newton matrix of the distillation loss at the initial weights. The steepest direction
 caps the SGD rate at about 2 / curvature; a direction of curvature c is learned after about 1 / (rate * c) steps.
 
-    python curvature.py steepness 128 256 512 1024    # steepest direction of each layer
+    python curvature.py steepness 128 256 512 1024 2048    # steepest direction of each layer
     python curvature.py theory                        # predict first-layer progress of SGD without training
 """
 
@@ -180,10 +180,13 @@ def theory(rows: Results) -> None:
         line(f"ReLU, N = {n}, best layer-1 rate", tuned([r for r in wide if r["mult"]]))
 
     print("\n| students (one or more RMS) | lr | total layer-1 rate / steps | progress predicted | measured | accuracy |\n" + "|---" * 6 + "|")
-    for (opt, lr, _, _), g in sorted(configs(pick(rows, group="dose")).items()):
-        predicted = np.mean([progress_from_dose(spectrum(r), r["dose1"]) for r in g])
-        print(f"| {opt} | {lr:g} | {np.mean([r['dose1'] / r['steps'] for r in g]):.1f} | {predicted:.3f} | {np.mean([r['prog1'] for r in g]):.3f} | {np.mean([r['acc'] for r in g]):.3f} |")
-    print()
+    errors = []
+    for (opt, lr, _, _), g in sorted(configs(pick(rows, group="dose") + pick(rows, group="fineradam")).items()):
+        predicted, measured = np.mean([progress_from_dose(spectrum(r), r["dose1"]) for r in g]), np.mean([r["prog1"] for r in g])
+        print(f"| {opt} | {lr:g} | {np.mean([r['dose1'] / r['steps'] for r in g]):.1f} | {predicted:.3f} | {measured:.3f} | {np.mean([r['acc'] for r in g]):.3f} |")
+        if opt != "adam" and g[0]["group"] == "dose":
+            errors.append(abs(predicted - measured))
+    print(f"\nPrediction 12: largest of {len(errors)} errors for global and tensor is {max(errors):.3f} [predicted < 0.1]: {'yes' if max(errors) < 0.1 else 'NO'}\n")
 
 
 if __name__ == "__main__":
@@ -191,5 +194,5 @@ if __name__ == "__main__":
     if command == "theory":
         theory(load())
     else:
-        steepness([int(a) for a in args] or [128, 256, 512, 1024])
+        steepness([int(a) for a in args] or [128, 256, 512, 1024, 2048])
         steepness([256], ("tanh",))
