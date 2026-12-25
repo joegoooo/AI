@@ -1,9 +1,10 @@
-"""How steep is the distillation loss in each layer? Exploratory, written after the ladder and knob results.
+"""Why one learning rate starves the first layer. Exploratory, written after the ladder and knob results.
 
-SGD diverges once its rate exceeds roughly 2 / (largest curvature it meets), so the steepest layer sets the
-rate for all of them. Curvature is that of the Gauss-Newton matrix of the KL loss at the initial weights.
+Curvature means the Gauss-Newton matrix of the distillation loss at the initial weights. The steepest direction
+caps the SGD rate at about 2 / curvature; a direction of curvature c is learned after about 1 / (rate * c) steps.
 
-    python curvature.py 128 256 512 1024
+    python curvature.py steepness 128 256 512 1024    # steepest direction of each layer
+    python curvature.py theory                        # predict first-layer progress of SGD without training
 """
 
 import sys
@@ -13,11 +14,12 @@ import numpy as np
 import torch
 from torch.func import jvp, vjp
 
-from analyze import load, pick
-from sublim import AUX_HEAD, Params, Run, aux_logits, hidden, initial_params, load_mnist, noise, train_teacher
+from analyze import Results, load, pick, tuned
+from sublim import ACTIVATIONS, AUX_HEAD, Mnist, Params, Run, aux_logits, hidden, initial_params, load_mnist, noise, train_teacher
 
 warnings.filterwarnings("ignore", category=FutureWarning)  # torch.func.jvp still uses torch.jit internally
-LAYERS = {"layer 1": ("W1", "b1"), "layer 2": ("W2", "b2"), "aux head": AUX_HEAD}
+LAYERS = {"layer 1": ("W1", "b1"), "layer 2": ("W2", "b2"), "auxiliary head": AUX_HEAD}
+SEEDS = range(100, 105)
 
 
 def gauss_newton(p: Params, x: torch.Tensor, names: tuple[str, ...], act: str):
@@ -43,7 +45,7 @@ def dot(a: Params, b: Params) -> float:
     return sum((a[k] * b[k]).sum() for k in a).item()
 
 
-def top_eigenvalue(product, like: Params, gen: torch.Generator, steps: int = 40) -> float:
+def top_eigenvalue(product, like: Params, gen: torch.Generator, steps: int = 30) -> float:
     v = {k: torch.randn(t.shape, generator=gen) for k, t in like.items()}
     value = 0.0
     for _ in range(steps):
@@ -54,49 +56,93 @@ def top_eigenvalue(product, like: Params, gen: torch.Generator, steps: int = 40)
     return value
 
 
-def predict_progress(lrs=(0.03, 0.1, 0.3, 0.9, 3.0, 9.0), steps: int = 1200, seeds=range(100, 105)) -> None:
-    """If gradient descent on layer 1 were one exponential decay, its rate would be lr * (curvature toward the teacher)."""
-    data, rows = load_mnist(), load()
-    curvature = {}
-    for seed in seeds:
-        run = Run("curvature", seed=seed)
-        start, teacher, names = initial_params(run), train_teacher(run, data), LAYERS["layer 1"]
-        v = {k: teacher[k] - start[k] for k in names}
-        x = noise(4096, torch.Generator().manual_seed(seed + 4_000_000))
-        curvature[seed] = dot(v, gauss_newton(start, x, names, run.act)(v)) / dot(v, v)
-    print("| SGD rate of layer 1 | rate of the other layers | predicted progress | measured |\n|---|---|---|---|")
-    for lr in lrs:
-        if lr <= 0.3:
-            runs = pick(rows, group="ladder", opt="sgd", mult="", lr=lr)
-        else:
-            runs = pick(rows, group="knob", mult=f"W1={round(lr / 0.3)}")
-        predicted = np.mean([1 - np.exp(-lr * curvature[r["seed"]] * steps) for r in runs])
-        print(f"| {lr:g} | {min(lr, 0.3):g} | {predicted:.3f} | {np.mean([r['prog1'] for r in runs]):.3f} |")
+def steepness(widths: list[int], acts=("relu",), seeds=SEEDS[:3]) -> None:
+    """Measured on one training batch, which is the curvature an SGD step actually meets."""
+    print("| activation | N | " + " | ".join(LAYERS) + " | whole model | rate limit, whole model | rate limit, layer 1 |\n" + "|---" * 8 + "|")
+    for act in acts:
+        for n in widths:
+            rows = []
+            for seed in seeds:
+                p = initial_params(Run("curvature", width=n, act=act, seed=seed))
+                gen = torch.Generator().manual_seed(seed + 4_000_000)
+                x = noise(256, gen)
+                blocks = [*LAYERS.values(), sum(LAYERS.values(), ())]
+                rows.append([top_eigenvalue(gauss_newton(p, x, b, act), {k: p[k] for k in b}, gen) for b in blocks])
+            m = np.mean(rows, 0)
+            print(f"| {act} | {n} | " + " | ".join(f"{v:.2f}" for v in m) + f" | {2 / m[-1]:.2f} | {2 / m[0]:.1f} |", flush=True)
     print()
 
 
-def main(widths: list[int], seeds=(100, 101, 102)) -> None:
-    data = load_mnist()
-    print("| N | " + " | ".join(f"steepest, {l}" for l in LAYERS) + " | whole model | toward teacher, layer 1 | toward teacher, layer 2 |")
-    print("|" + "---|" * 7)
-    for n in widths:
-        rows = []
-        for seed in seeds:
-            run = Run("curvature", width=n, seed=seed)
-            start, teacher = initial_params(run), train_teacher(run, data)
-            gen = torch.Generator().manual_seed(seed + 4_000_000)
-            x = noise(256, gen)  # one training batch: the curvature an SGD step actually meets
-            row = []
-            for names in [*LAYERS.values(), sum(LAYERS.values(), ())]:
-                row.append(top_eigenvalue(gauss_newton(start, x, names, run.act), {k: start[k] for k in names}, gen))
-            for names in list(LAYERS.values())[:2]:
-                v = {k: teacher[k] - start[k] for k in names}
-                row.append(dot(v, gauss_newton(start, x, names, run.act)(v)) / dot(v, v))
-            rows.append(row)
-        print(f"| {n} | " + " | ".join(f"{v:.3g}" for v in np.mean(rows, 0)) + " |", flush=True)
+@torch.no_grad()
+def first_layer_spectrum(run: Run, data: Mnist, samples: int = 32768) -> tuple[np.ndarray, np.ndarray]:
+    """Curvatures of the first layer, and the share of the teacher's squared displacement found at each of them.
+
+    Noise pixels are independent with variance 1/3, so the first-layer curvature is close to M ⊗ I/3, where M is the
+    N x N second moment of the loss-weighted backward signal at the first pre-activation. Only M needs decomposing.
+    """
+    p, teacher, f = initial_params(run), train_teacher(run, data), ACTIVATIONS[run.act]
+    gen = torch.Generator().manual_seed(run.seed + 5_000_000)
+    moment, chunk = torch.zeros(run.width, run.width), 4096
+    for _ in range(samples // chunk):
+        z1 = noise(chunk, gen) @ p["W1"].T + p["b1"]
+        z2 = f(z1) @ p["W2"].T + p["b2"]
+        d1, d2 = ((z > 0).float() if run.act == "relu" else 1 - f(z) ** 2 for z in (z1, z2))
+        q = (f(z2) @ p["Wa"].T + p["ba"]).softmax(-1)
+        for a in range(run.m):  # softmax Hessian = C'C, one row of C at a time
+            c = -q.clone()
+            c[:, a] += 1
+            back = ((c * q[:, a : a + 1].sqrt()) @ p["Wa"] * d2 @ p["W2"]) * d1
+            moment += back.T @ back / samples
+    values, vectors = torch.linalg.eigh(moment)
+    share = (vectors.T @ (teacher["W1"] - p["W1"])).square().sum(1)
+    return values.clamp(min=0).numpy() / 3, (share / share.sum()).numpy()
+
+
+def predicted_progress(spectrum: tuple[np.ndarray, np.ndarray], rate: float, steps: int) -> float:
+    """Each direction closes a fraction rate * curvature of its remaining distance per step."""
+    curvature, share = spectrum
+    return float((share * (1 - np.clip(1 - rate * curvature, 0, 1) ** steps)).sum())
+
+
+def layer1_rate(r: dict) -> float:
+    return r["lr"] * (float(r["mult"][3:]) if r["mult"].startswith("W1=") else 1.0)
+
+
+def theory(rows: Results) -> None:
+    data, cache = load_mnist(), {}
+
+    def predict(r: dict) -> float:
+        key = (r["width"], r["act"], r["seed"])
+        if key not in cache:
+            cache[key] = first_layer_spectrum(Run("theory", width=r["width"], act=r["act"], seed=r["seed"]), data)
+        return predicted_progress(cache[key], layer1_rate(r), r["steps"])
+
+    def line(label: str, runs: Results) -> None:
+        print(f"| {label} | {layer1_rate(runs[0]):.3g} | {np.mean([predict(r) for r in runs]):.3f} | {np.mean([r['prog1'] for r in runs]):.3f} | {np.mean([r['acc'] for r in runs]):.3f} |", flush=True)
+
+    print("| students (SGD) | layer-1 rate | progress predicted | measured | accuracy |\n" + "|---" * 5 + "|")
+    ladder, knob, tanh = pick(rows, group="ladder", opt="sgd", mult=""), pick(rows, group="knob"), pick(rows, group="tanh", opt="sgd")
+    for lr in (0.03, 0.1, 0.3):
+        line("ReLU, N = 256, one rate", pick(ladder, lr=lr))
+    for c in (3, 10, 30):
+        line("ReLU, N = 256, layer 1 sped up", pick(knob, mult=f"W1={c}"))
+    for lr in (0.03, 0.1, 0.3, 1.0):
+        line("tanh, N = 256, one rate", pick(tanh, lr=lr, mult=""))
+    for m in ("W1=10", "W1=33.3333"):
+        line("tanh, N = 256, layer 1 sped up", pick(tanh, mult=m))
+    for r in sorted({(r["lr"], r["steps"]) for r in pick(rows, group="long", opt="sgd")}):
+        line(f"ReLU, N = 256, {r[1]:,} steps", pick(rows, group="long", opt="sgd", lr=r[0]))
+    for n in sorted({r["width"] for r in pick(rows, group="width")} - {256}):
+        wide = pick(rows, group="width", width=n, opt="sgd")
+        line(f"ReLU, N = {n}, best single rate", tuned(pick(wide, mult="")))
+        line(f"ReLU, N = {n}, best layer-1 rate", tuned([r for r in wide if r["mult"]]))
+    print()
 
 
 if __name__ == "__main__":
-    torch.set_num_threads(1)
-    predict_progress()
-    main([int(a) for a in sys.argv[1:]] or [128, 256, 512, 1024])
+    command, *args = sys.argv[1:] or ["theory"]
+    if command == "theory":
+        theory(load())
+    else:
+        steepness([int(a) for a in args] or [128, 256, 512, 1024])
+        steepness([256], ("tanh",))

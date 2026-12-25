@@ -1,4 +1,4 @@
-"""Two figures: why matching the loss misleads, and what one learning rate for the first layer does."""
+"""Three figures: transfer lags the loss, first-layer progress tracks it better, and one learning rate closes most of the gap."""
 
 from pathlib import Path
 
@@ -37,6 +37,41 @@ def log_ticks(ax, ticks, labels) -> None:
     ax.set_xticklabels(labels)
 
 
+def trajectories(rows: Results) -> None:
+    """Loss (top) and accuracy (bottom) during training, for ReLU (left) and tanh (right)."""
+    tanh = pick(rows, group="tanh")
+    columns = {
+        "ReLU": (pick(rows, group="ladder", opt="sgd", mult="", lr=0.3), pick(rows, group="knob", mult="W1=30"), pick(rows, group="ladder", opt="adam", lr=3e-4)),
+        "tanh": (pick(tanh, opt="sgd", mult="", lr=0.3), pick(tanh, mult="W1=33.3333"), pick(tanh, opt="adam", lr=3e-4)),
+    }
+    names = (("SGD, one rate (0.3)", BLUE), ("SGD, first layer about 30 times faster", ORANGE), ("Adam (0.0003)", AQUA))
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True, sharey="row")
+    for column, (act, groups) in enumerate(columns.items()):
+        for row, key in enumerate(("fvu", "acc")):
+            ax = axes[row, column]
+            if key == "acc":
+                accuracy_axis(ax)
+            else:
+                ax.set_ylim(0, 1)
+                ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0], ["0%", "25%", "50%", "75%", "100%"])
+            for group, (name, color) in zip(groups, names):
+                x = np.array(group[0]["traj"]["step"][1:])
+                y = np.array([r["traj"][key][1:] for r in group])
+                ax.fill_between(x, y.min(0), y.max(0), color=color, alpha=0.1, lw=0, zorder=2)
+                ax.plot(x, y.mean(0), color=color, lw=2, solid_capstyle="round", label=name, zorder=3)
+            log_ticks(ax, [10, 30, 100, 300, 1000], ["10", "30", "100", "300", "1,000"])
+            ax.set_xlim(10, 1200)
+        axes[0, column].set_title(f"{act} network")
+        axes[1, column].set_xlabel("Training step")
+    axes[0, 0].set_ylabel("Unexplained share of the target (loss)")
+    axes[1, 0].set_ylabel("Student accuracy on MNIST")
+    axes[1, 0].text(11, 0.085, "chance 10%", color=MUTED, fontsize=10, va="top")
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="lower center", ncol=3, handletextpad=0.6, columnspacing=2.4)
+    fig.tight_layout(rect=(0, 0.05, 1, 1), w_pad=3, h_pad=2)
+    fig.savefig(OUT / "trajectories.png", dpi=200)
+    plt.close(fig)
+
+
 def loss_versus_progress(rows: Results) -> None:
     kept = [r for r in pick(rows, group="ladder") if r["fvu"] < 0.5]
     family = {
@@ -46,7 +81,7 @@ def loss_versus_progress(rows: Results) -> None:
     }
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.9), sharey=True)
     panels = (("fvu", "Matching the loss does not match the transfer", "Unexplained share of the distillation target (loss)"),
-              ("prog1", "First-layer progress does", "Progress of the first layer toward the teacher"))
+              ("prog1", "First-layer progress tracks it better", "Progress of the first layer toward the teacher"))
     for ax, (key, title, label) in zip(axes, panels):
         accuracy_axis(ax)
         for name, (color, member) in family.items():
@@ -111,5 +146,6 @@ def knob_and_width(rows: Results) -> None:
 
 def draw(rows: Results) -> None:
     OUT.mkdir(exist_ok=True)
+    trajectories(rows)
     loss_versus_progress(rows)
     knob_and_width(rows)

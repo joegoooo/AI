@@ -65,10 +65,11 @@ def build() -> dict[str, list[Run]]:
         + grid("long", few, opt="adam", lr=[1e-4, 3e-4], steps=12000),
     }
     for name, change in {"tanh": {"act": "tanh"}, "m10": {"m": 10}}.items():
+        # Extended to five seeds and higher rates because the best tanh rates sat on the edge of the first grid.
         jobs[name] = (
-            grid(name, few, opt="sgd", lr=SGD_LRS, **change)
-            + grid(name, few, opt="adam", lr=ADAPTIVE_LRS, **change)
-            + boosted(name, seeds=few, **change)
+            grid(name, opt="sgd", lr=SGD_LRS + (10.0, 30.0), **change)
+            + grid(name, opt="adam", lr=ADAPTIVE_LRS, **change)
+            + boosted(name, lrs=W1_LRS + (100.0,), **change)
         )
     jobs["width256"] = boosted("width", width=256)
     for n in WIDTHS:
