@@ -16,7 +16,7 @@ def load() -> Results:
     for line in (HERE / "results.jsonl").open():
         r = json.loads(line)
         final = {k: v[-1] for k, v in r["traj"].items()}
-        rows.append({**r["run"], **final, "traj": r["traj"], "parts": r["parts"], "grad_rms": r["grad_rms"],
+        rows.append({"unique": 0, **r["run"], **final, "traj": r["traj"], "parts": r["parts"], "grad_rms": r["grad_rms"],
                      "diverged": r["diverged"], "teacher_acc": r["teacher_acc"], "start_acc": r["start_acc"]})
     return rows
 

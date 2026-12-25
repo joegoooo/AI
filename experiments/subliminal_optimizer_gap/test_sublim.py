@@ -57,6 +57,34 @@ def test_sgd_matches_torch():
     assert torch.allclose(ps[0], qs[0].detach(), atol=1e-6)
 
 
+def test_heavyball_matches_torch_momentum():
+    ps = [torch.randn(4, 3)]
+    qs = [torch.nn.Parameter(ps[0].clone())]
+    ours, ref = Optimizer(ps, "heavyball", 0.1), torch.optim.SGD(qs, lr=0.01, momentum=0.9)
+    for _ in range(10):
+        g = torch.randn(4, 3)
+        ours.step([g])
+        qs[0].grad = g.clone()
+        ref.step()
+    assert torch.allclose(ps[0], qs[0].detach(), atol=1e-6)
+
+
+def test_replayed_noise():
+    """With `unique` images, a batch of 64 replays exactly the images that batches of 16 would have seen once."""
+    seen = []
+    real, sublim.noise = sublim.noise, lambda n, gen: seen.append(real(n, gen)) or seen[-1]
+    try:
+        for batch, unique in ((16, 0), (64, 128)):
+            run = Run("test", width=16, steps=8, batch=batch, unique=unique)
+            seen.append(None)
+            train_student(run, FAKE, fake_teacher(run))
+    finally:
+        sublim.noise = real
+    cut = [i for i, s in enumerate(seen) if s is None]
+    fresh, replay = (torch.cat([s for s in part if s is not None and len(s) == n]) for part, n in ((seen[: cut[1]], 16), (seen[cut[1]:], 64)))
+    assert torch.equal(replay, fresh.repeat(4, 1)) and len(fresh) == 128
+
+
 def test_pooling_scopes():
     """On the first step every normalized rule moves its pooling scope by RMS lr."""
     grads = [torch.randn(50, 40) * 5.0, torch.randn(30) * 1e-3]

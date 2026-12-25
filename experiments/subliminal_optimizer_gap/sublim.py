@@ -52,12 +52,13 @@ class Run:
     m: int = 3
     act: str = "relu"
     seed: int = 100
-    opt: str = "sgd"  # sgd | sgdm | global | tensor | adam
+    opt: str = "sgd"  # sgd | heavyball | sgdm | global | tensor | adam
     lr: float = 0.3
     mult: str = ""  # fixed per-tensor lr multipliers, "W1=30,W2=3"; "balance" = 1/RMS of the first gradient
     freeze: str = ""  # tensors the student may not train, "W1,b1"
     steps: int = 1200
     batch: int = 256
+    unique: int = 0  # replay the first `unique` noise images instead of drawing fresh ones at every step
     shared_init: bool = True
     teacher_opt: str = "adam"
     teacher_lr: float = 3e-4
@@ -122,6 +123,7 @@ class Optimizer:
 
     sgd     p -= lr * mult * g
     sgdm    + momentum (beta1 = 0.9, bias corrected as in Adam)
+            heavyball is the same without the correction: torch.optim.SGD(lr / 10, momentum=0.9), which starts gently
     global  + division by one gradient RMS shared by the whole model
     tensor  + one RMS per tensor instead
     adam    + one RMS per parameter instead (standard Adam)
@@ -130,11 +132,12 @@ class Optimizer:
     BETA1, BETA2, EPS = 0.9, 0.999, 1e-8
 
     def __init__(self, params: list[Tensor], kind: str, lr: float, mult: list[float] | None = None):
-        if kind not in ("sgd", "sgdm", "global", "tensor", "adam"):
+        if kind not in ("sgd", "heavyball", "sgdm", "global", "tensor", "adam"):
             raise ValueError(kind)
         self.params, self.kind, self.lr = params, kind, lr
         self.mult = mult or [1.0] * len(params)
         self.t = 0
+        self.dose = [0.0] * len(params)  # total learning rate handed to each tensor so far (mean over its entries)
         self.m = [torch.zeros_like(p) for p in params]
         self.v = [torch.zeros_like(p) if kind == "adam" else torch.zeros(()) for p in params]
 
@@ -150,20 +153,23 @@ class Optimizer:
     def step(self, grads: list[Tensor]) -> None:
         self.t += 1
         if self.kind == "sgd":
-            for p, g, c in zip(self.params, grads, self.mult):
+            for i, (p, g, c) in enumerate(zip(self.params, grads, self.mult)):
                 p.add_(g, alpha=-self.lr * c)
+                self.dose[i] += self.lr * c
             return
         for m, g in zip(self.m, grads):
             m.mul_(self.BETA1).add_(g, alpha=1 - self.BETA1)
-        lr = self.lr / (1 - self.BETA1**self.t)
-        if self.kind == "sgdm":
-            for p, m, c in zip(self.params, self.m, self.mult):
+        lr = self.lr if self.kind == "heavyball" else self.lr / (1 - self.BETA1**self.t)
+        if self.kind in ("heavyball", "sgdm"):
+            for i, (p, m, c) in enumerate(zip(self.params, self.m, self.mult)):
                 p.add_(m, alpha=-lr * c)
+                self.dose[i] += self.lr * c
             return
-        for p, m, v, sq, c in zip(self.params, self.m, self.v, self._squared(grads), self.mult):
+        for i, (p, m, v, sq, c) in enumerate(zip(self.params, self.m, self.v, self._squared(grads), self.mult)):
             v.mul_(self.BETA2).add_(sq, alpha=1 - self.BETA2)
             rms = (v / (1 - self.BETA2**self.t)).sqrt() + self.EPS
             p.sub_(m / rms, alpha=lr * c)
+            self.dose[i] += self.lr * c * (1 / rms).mean().item()
 
 
 def initial_params(run: Run) -> Params:
@@ -243,20 +249,23 @@ def train_student(run: Run, data: Mnist, teacher: Params) -> dict:
     gen = torch.Generator().manual_seed(run.seed + 3_000_000)
 
     checkpoints = {0, run.steps} | {round(s) for s in np.geomspace(10, run.steps, 12).tolist()}
-    traj: dict[str, list] = {k: [] for k in ("step", "fvu", "acc", "prog1", "move1", "prog2", "move2")}
+    traj: dict[str, list] = {k: [] for k in ("step", "fvu", "acc", "prog1", "move1", "prog2", "move2", "dose1")}
     grad_rms: dict[str, float] = {}
     diverged = False
     for step in range(run.steps + 1):
         if step in checkpoints:
             (prog1, move1), (prog2, move2) = probe.progress(p, "W1"), probe.progress(p, "W2")
             fvu = probe.fvu(p)
-            for k, v in dict(step=step, fvu=fvu, acc=probe.accuracy(p), prog1=prog1, move1=move1, prog2=prog2, move2=move2).items():
+            dose1 = opt.dose[names.index("W1")] if "W1" in names else 0.0
+            for k, v in dict(step=step, fvu=fvu, acc=probe.accuracy(p), prog1=prog1, move1=move1, prog2=prog2, move2=move2, dose1=dose1).items():
                 traj[k].append(v)
             if not fvu < 100:  # also catches NaN
                 diverged = True
                 break
         if step == run.steps:
             break
+        if run.unique and step * run.batch % run.unique == 0:
+            gen.manual_seed(run.seed + 3_000_000)
         x = noise(run.batch, gen)
         with torch.no_grad():
             target = F.softmax(aux_logits(teacher, hidden(teacher, x, run.act)), -1)

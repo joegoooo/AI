@@ -76,6 +76,12 @@ def build() -> dict[str, list[Run]]:
     # Prediction 9: is the wide Adam student misled by gradient noise? Four times the batch, same number of steps.
     jobs["batch"] = grid("batch", few, width=1024, batch=1024, opt="adam", lr=[3e-4, 1e-3]) + boosted(
         "batch", lrs=(10.0,), seeds=few, base=BASE_LR * 256 / 1024, width=1024, batch=1024)
+    # Prediction 10: same batch of 1024, but only the 307,200 images that the batch-256 student saw, four times over.
+    jobs["pool"] = grid("pool", few, width=1024, batch=1024, unique=1200 * 256, opt="adam", lr=3e-4)
+    # Prediction 11: momentum without bias correction, as in torch.optim.SGD, starts gently and may stand a larger rate.
+    jobs["heavyball"] = grid("heavyball", opt="heavyball", lr=[1.0, 2.0, 3.0, 5.0, 10.0])
+    # Prediction 12: repeat the normalized optimizers of the ladder, now recording the learning rate layer 1 really got.
+    jobs["dose"] = grid("dose", opt=["global", "tensor", "adam"], lr=ADAPTIVE_LRS[:3])
     jobs["width256"] = boosted("width", width=256)
     for n in WIDTHS:
         jobs[f"width{n}"] = (
@@ -115,9 +121,9 @@ def main(groups: list[str]) -> None:
     DATA = load_mnist()
     for t in DATA:
         t.share_memory_()
-    done = set()
+    done, defaults = set(), asdict(Run(""))  # results written before a field existed used its default
     if RESULTS.exists():
-        done = {json.dumps(json.loads(line)["run"], sort_keys=True) for line in RESULTS.open()}
+        done = {json.dumps({**defaults, **json.loads(line)["run"]}, sort_keys=True) for line in RESULTS.open()}
     jobs = build()
     with mp.get_context("fork").Pool(4) as pool:
         for group in groups or jobs:
