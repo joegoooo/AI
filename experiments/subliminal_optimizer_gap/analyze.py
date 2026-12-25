@@ -73,6 +73,20 @@ def at_loss(run: dict, level: float, key: str) -> float:
     return float(y[i - 1] + w * (y[i] - y[i - 1]))
 
 
+def on_the_way_down(slow: Results, fast: Results) -> str:
+    """Compare the final slow students with same-seed fast ones, stopped when they first reach the same loss."""
+    pairs = [(r, pick(fast, seed=r["seed"])[0]) for r in slow]
+    early = np.array([at_loss(f, r["fvu"], "acc") for r, f in pairs])
+    gaps = early - [r["acc"] for r, _ in pairs]
+    return (f"same seed, Adam (lr {fast[0]['lr']:g}) stopped at the final loss of SGD (lr {slow[0]['lr']:g}, mean fvu {mean(slow, 'fvu'):.3f}): "
+            f"Adam {early.mean():.3f}, SGD {mean(slow, 'acc'):.3f}, gap {gaps.mean():.3f} (per seed {', '.join(f'{g:.2f}' for g in gaps)})")
+
+
+def r2_table(runs: Results) -> dict[str, float]:
+    ok = [r for r in runs if r["fvu"] < 0.5]
+    return {k: isotonic_r2([r[k] for r in ok], [r["acc"] for r in ok], k != "fvu") for k in ("prog1", "prog2", "fvu")}
+
+
 def show(rows: Results) -> str:
     return f"{mean(rows, 'acc'):.3f} ± {sd(rows, 'acc'):.3f}"
 
@@ -120,13 +134,7 @@ def report(rows: Results) -> None:
         a, s = pick(band, opt="adam"), pick(band, opt="sgd", mult="")
         print(f"P1  fvu in [0.15, 0.25]: Adam {mean(a, 'acc'):.3f} (n={len(a)}), SGD {mean(s, 'acc'):.3f} (n={len(s)}), "
               f"gap {mean(a, 'acc') - mean(s, 'acc'):.3f}  [predicted >= 0.4]\n")
-        sgd = tuned(pick(ladder, opt="sgd", mult=""), "fvu")
-        pairs = [(r, pick(ladder, opt="adam", lr=3e-4, seed=r["seed"])[0]) for r in sgd]
-        early = [at_loss(a, r["fvu"], "acc") for r, a in pairs]
-        gaps = np.array(early) - [r["acc"] for r, _ in pairs]
-        print(f"P1b same seed, Adam (3e-4) stopped when it first reaches the final loss of SGD (lr {sgd[0]['lr']:g}, mean fvu {mean(sgd, 'fvu'):.3f}): "
-              f"Adam {np.mean(early):.3f}, SGD {mean(sgd, 'acc'):.3f}, gap {gaps.mean():.3f} (per seed {', '.join(f'{g:.2f}' for g in gaps)}); "
-              f"prog1 {np.mean([at_loss(a, r['fvu'], 'prog1') for r, a in pairs]):.2f} vs {mean(sgd, 'prog1'):.2f}\n")
+        print("P1b " + on_the_way_down(tuned(pick(ladder, opt="sgd", mult=""), "fvu"), pick(ladder, opt="adam", lr=3e-4)) + "\n")
         ok = [r for r in ladder if r["fvu"] < 0.5]
         fits = {k: isotonic_r2([r[k] for r in ok], [r["acc"] for r in ok], k != "fvu") for k in ("prog1", "fvu", "prog2", "move1", "move2")}
         print(f"P2  isotonic R2 over {len(ok)} final students with fvu < 0.5: "
@@ -159,6 +167,21 @@ def report(rows: Results) -> None:
         best = {t: tuned([r for r in knob if r["mult"].startswith(t)]) for t in ("W1", "W2", "Wa")}
         print(f"P3  best W1 knob {show(best['W1'])} = {mean(best['W1'], 'acc') / mean(adam, 'acc'):.0%} of tuned Adam ({show(adam)}) [predicted >= 90%]; "
               f"over tuned SGD ({show(sgd)}): W2 {mean(best['W2'], 'acc') - mean(sgd, 'acc'):+.3f}, head {mean(best['Wa'], 'acc') - mean(sgd, 'acc'):+.3f} [predicted <= +0.1]\n")
+
+        both = ladder + knob
+        print("Exploratory, isotonic R2 with the knob students included: " + ", ".join(f"{k} {v:.3f}" for k, v in r2_table(both).items()))
+        for key in ("prog1", "prog2", "fvu"):
+            print(f"  within one seed, {key}: " + ", ".join(f"{r2_table(pick(both, seed=s))[key]:.2f}" for s in sorted({r["seed"] for r in both})))
+        print()
+
+    if "finer" in groups:
+        print("### Finer learning rates for SGD, and every layer near its own limit (exploratory)\n")
+        fine = ladder + pick(rows, group="finer")
+        lines = [["SGD, one rate", f"{g[0]['lr']:g}", "", show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"] for g in [tuned(pick(fine, opt="sgd", mult=""))]]
+        lines += [["SGD + momentum, one rate", f"{g[0]['lr']:g}", "", show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"] for g in [tuned(pick(fine, opt="sgdm"))]]
+        for (opt, lr, mult, _), g in configs(pick(rows, group="combo")).items():
+            lines.append([{"sgd": "SGD", "sgdm": "SGD + momentum"}[opt], f"{lr:g}", mult, show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"])
+        table(["student", "lr", "multipliers", "acc", "fvu", "prog1", "prog2"], lines)
 
     if "freeze" in groups:
         print("### Adam with one layer frozen\n")
@@ -194,6 +217,14 @@ def report(rows: Results) -> None:
             table(["student", "acc", "fvu", "prog1", "setting"],
                   [[name, show(x), f"{mean(x, 'fvu'):.3f}", f"{mean(x, 'prog1'):.2f}", f"lr {x[0]['lr']:g} {x[0]['mult']}"]
                    for name, x in (("SGD", s), ("SGD, W1 sped up", w), ("Adam", a))])
+
+    if "tanh" in groups:
+        print("### tanh: same loss, different transfer\n")
+        tanh = pick(rows, group="tanh")
+        chosen = [("SGD", pick(tanh, opt="sgd", mult="", lr=lr)) for lr in (0.03, 0.1, 0.3, 1.0, 3.0)]
+        chosen += [("SGD, W1 sped up", pick(tanh, mult="W1=33.3333")), ("Adam", pick(tanh, opt="adam", lr=3e-4))]
+        table(["student", "lr", "fvu", "acc", "prog1"], [[name, f"{g[0]['lr']:g} {g[0]['mult']}", f"{mean(g, 'fvu'):.3f}", show(g), f"{mean(g, 'prog1'):.2f}"] for name, g in chosen])
+        print(on_the_way_down(chosen[2][1], chosen[-1][1]) + "\n")
 
     if "long" in groups:
         print("### Ten times the steps\n")

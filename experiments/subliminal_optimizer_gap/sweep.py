@@ -71,6 +71,8 @@ def build() -> dict[str, list[Run]]:
             + grid(name, opt="adam", lr=ADAPTIVE_LRS, **change)
             + boosted(name, lrs=W1_LRS + (100.0,), **change)
         )
+    # Prediction 8: at N = 1024 Adam itself falls behind. Does speeding up its first layer alone restore transfer?
+    jobs["adamknob"] = grid("adamknob", few, width=1024, opt="adam", lr=[1e-4, 3e-4], mult=["W1=3", "W1=10", "W1=30"])
     jobs["width256"] = boosted("width", width=256)
     for n in WIDTHS:
         jobs[f"width{n}"] = (

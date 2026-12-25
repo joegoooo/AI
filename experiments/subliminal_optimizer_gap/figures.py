@@ -1,4 +1,4 @@
-"""Three figures: transfer lags the loss, first-layer progress tracks it better, and one learning rate closes most of the gap."""
+"""Three figures: transfer lags the loss, first-layer progress tracks it better, and speeding up layer 1 closes most of the gap."""
 
 from pathlib import Path
 
@@ -60,6 +60,7 @@ def trajectories(rows: Results) -> None:
                 ax.fill_between(x, y.min(0), y.max(0), color=color, alpha=0.1, lw=0, zorder=2)
                 ax.plot(x, y.mean(0), color=color, lw=2, solid_capstyle="round", label=name, zorder=3)
             log_ticks(ax, [10, 30, 100, 300, 1000], ["10", "30", "100", "300", "1,000"])
+            ax.tick_params(axis="x", pad=7)
             ax.set_xlim(10, 1200)
         axes[0, column].set_title(f"{act} network")
         axes[1, column].set_xlabel("Training step")
@@ -115,17 +116,17 @@ def knob_and_width(rows: Results) -> None:
     base = pick(ladder, opt="sgd", mult="", lr=0.3)
     x = [1, 3, 10, 30, 100]
     accuracy_axis(left)
-    for t, color, name in (("Wa", GRAY, "auxiliary head"), ("W2", GRAY, "second layer"), ("W1", ORANGE, "first layer")):
+    for t, color, end in (("Wa", GRAY, ""), ("W2", GRAY, "second layer or\nauxiliary head"), ("W1", ORANGE, "first layer")):
         groups = [base] + [pick(knob, mult=f"{t}={c}") for c in x[1:]]
-        alive = [g for g in groups if g and not any(r["diverged"] for r in g)]
-        line(left, x[: len(alive)], alive, color, name, name)
+        line(left, x, groups, color, t, end, dy=14 if t == "W2" else 0)
     adam = mean(tuned(pick(ladder, opt="adam")), "acc")
     left.axhline(adam, color=MUTED, lw=1.5, ls=(0, (4, 2.7)), zorder=1)
     left.text(1, adam + 0.015, f"tuned Adam {adam:.0%}", color=MUTED, fontsize=10, va="bottom")
     log_ticks(left, x, ["×1", "×3", "×10", "×30", "×100"])
     left.set_xlabel("Learning-rate multiplier on one weight matrix (SGD, N = 256)")
     left.set_ylabel("Student accuracy on MNIST")
-    left.set_title("Speeding up one layer is enough")
+    left.set_title("Only speeding up the first layer helps")
+    left.text(1, 0.085, "chance 10%", color=MUTED, fontsize=10, va="top")
 
     accuracy_axis(right)
     width = pick(rows, group="width")
@@ -137,7 +138,7 @@ def knob_and_width(rows: Results) -> None:
         line(right, ns, [tuned([r for r in at(n) if member(r)]) for n in ns], color, name)
     log_ticks(right, ns, [str(n) for n in ns])
     right.set_xlabel("Hidden width N (learning rate tuned at every width)")
-    right.set_title("Effect of width")
+    right.set_title("Transfer fades with width")
     right.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=3, columnspacing=1.6, handletextpad=0.5)
     fig.tight_layout(w_pad=6)
     fig.savefig(OUT / "knob_and_width.png", dpi=200)
