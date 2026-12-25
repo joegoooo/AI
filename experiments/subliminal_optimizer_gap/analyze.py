@@ -73,6 +73,11 @@ def at_loss(run: dict, level: float, key: str) -> float:
     return float(y[i - 1] + w * (y[i] - y[i - 1]))
 
 
+def cosine(rows: Results) -> float:
+    """Mean cosine similarity between the first-layer displacements of student and teacher."""
+    return float(np.mean([r["prog1"] / r["move1"] for r in rows]))
+
+
 def on_the_way_down(slow: Results, fast: Results) -> str:
     """Compare the final slow students with same-seed fast ones, stopped when they first reach the same loss."""
     pairs = [(r, pick(fast, seed=r["seed"])[0]) for r in slow]
@@ -183,6 +188,16 @@ def report(rows: Results) -> None:
             lines.append([{"sgd": "SGD", "sgdm": "SGD + momentum"}[opt], f"{lr:g}", mult, show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"])
         table(["student", "lr", "multipliers", "acc", "fvu", "prog1", "prog2"], lines)
 
+    if "heavyball" in groups:
+        print("### Momentum without bias correction (torch.optim.SGD style)\n")
+        lines = []
+        for lr in sorted({r["lr"] for r in rows if r["opt"] == "heavyball"}):
+            hb = pick(rows, group="heavyball", lr=lr)
+            corrected = pick([r for r in rows if r["group"] in ("ladder", "finer")], opt="sgdm", lr=lr)
+            lines.append([f"{lr:g}", f"{show(hb)} / {mean(hb, 'fvu'):.3f}", f"{mean(hb, 'prog1'):.2f}", f"{mean(hb, 'move2'):.2f}",
+                          f"{show(corrected)} / {mean(corrected, 'fvu'):.3f}" if corrected else "", f"{mean(corrected, 'move2'):.2f}" if corrected else ""])
+        table(["lr", "without correction (acc / fvu)", "prog1", "move2", "with correction (acc / fvu)", "move2"], lines)
+
     if "freeze" in groups:
         print("### Adam with one layer frozen\n")
         fr = pick(rows, group="freeze")
@@ -208,6 +223,16 @@ def report(rows: Results) -> None:
             lines.append([str(n), show(s), f"{s[0]['lr']:g}", f"{mean(s, 'prog1'):.2f}", show(w), f"{w1_lr:.3g}", f"{mean(w, 'prog1'):.2f}",
                           show(a), f"{a[0]['lr']:g}", f"{mean(a, 'prog1'):.2f}", f"{np.mean(rms):.0f}"])
         table(["N", "SGD", "best lr", "prog1", "SGD, W1 sped up", "best W1 lr", "prog1", "Adam", "best lr", "prog1", "grad RMS Wa / W1"], lines)
+
+    if "batch" in groups:
+        print("### Width 1024: what holds Adam back\n")
+        wide, big = pick(rows, group="width", width=1024), pick(rows, group="batch")
+        chosen = [("Adam 3e-4", pick(wide, opt="adam", lr=3e-4)), ("Adam, best with layer 1 sped up", tuned(pick(rows, group="adamknob"))),
+                  ("Adam 3e-4, batch 1024", pick(big, opt="adam", lr=3e-4)), ("Adam 3e-4, batch 1024, images of batch 256 replayed", pick(rows, group="pool")),
+                  ("Adam 1e-3", pick(wide, opt="adam", lr=1e-3)), ("Adam 1e-3, batch 1024", pick(big, opt="adam", lr=1e-3)),
+                  ("SGD, layer-1 rate 10", pick(wide, mult="W1=133.333")), ("SGD, layer-1 rate 10, batch 1024", pick(big, opt="sgd"))]
+        table(["student", "acc", "fvu", "prog1", "move1", "cosine with the teacher"],
+              [[name, show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'move1'):.2f}", f"{cosine(g):.2f}"] for name, g in chosen if g])
 
     for group, title in (("teacher", "Teacher trained with SGD"), ("tanh", "tanh instead of ReLU"), ("m10", "10 auxiliary logits instead of 3")):
         if group in groups:

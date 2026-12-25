@@ -80,6 +80,11 @@ def build() -> dict[str, list[Run]]:
     jobs["pool"] = grid("pool", few, width=1024, batch=1024, unique=1200 * 256, opt="adam", lr=3e-4)
     # Prediction 11: momentum without bias correction, as in torch.optim.SGD, starts gently and may stand a larger rate.
     jobs["heavyball"] = grid("heavyball", opt="heavyball", lr=[1.0, 2.0, 3.0, 5.0, 10.0])
+    # Prediction 13: the momentum limit 2 (1 + beta) / ((1 - beta) curvature) at other widths; rates are 0.4, 0.8, 1.6 times it.
+    jobs["hbwidth"] = [r for n, limit in ((128, 11.2), (512, 3.28), (1024, 1.79))
+                       for r in grid("hbwidth", few, width=n, opt="heavyball", lr=[float(f"{f * limit:.3g}") for f in (0.4, 0.8, 1.6)])]
+    # Prediction 14: momentum near its limit plus a faster first layer.
+    jobs["hbknob"] = grid("hbknob", opt="heavyball", lr=[3.0, 5.0], mult=["W1=3", "W1=10"])
     # Prediction 12: repeat the normalized optimizers of the ladder, now recording the learning rate layer 1 really got.
     jobs["dose"] = grid("dose", opt=["global", "tensor", "adam"], lr=ADAPTIVE_LRS[:3])
     jobs["width256"] = boosted("width", width=256)

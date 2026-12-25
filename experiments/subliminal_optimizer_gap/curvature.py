@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from torch.func import jvp, vjp
 
-from analyze import Results, load, pick, tuned
+from analyze import Results, configs, load, pick, tuned
 from sublim import ACTIVATIONS, AUX_HEAD, Mnist, Params, Run, aux_logits, hidden, initial_params, load_mnist, noise, train_teacher
 
 warnings.filterwarnings("ignore", category=FutureWarning)  # torch.func.jvp still uses torch.jit internally
@@ -104,6 +104,12 @@ def predicted_progress(spectrum: tuple[np.ndarray, np.ndarray], rate: float, ste
     return float((share * (1 - np.clip(1 - rate * curvature, 0, 1) ** steps)).sum())
 
 
+def progress_from_dose(spectrum: tuple[np.ndarray, np.ndarray], dose: float) -> float:
+    """The same for a rate that changes during training: only its sum over the steps matters when single steps are small."""
+    curvature, share = spectrum
+    return float((share * (1 - np.exp(-curvature * dose))).sum())
+
+
 def layer1_rate(r: dict) -> float:
     return r["lr"] * (float(r["mult"][3:]) if r["mult"].startswith("W1=") else 1.0)
 
@@ -111,11 +117,14 @@ def layer1_rate(r: dict) -> float:
 def theory(rows: Results) -> None:
     data, cache = load_mnist(), {}
 
-    def predict(r: dict) -> float:
+    def spectrum(r: dict) -> tuple[np.ndarray, np.ndarray]:
         key = (r["width"], r["act"], r["seed"])
         if key not in cache:
             cache[key] = first_layer_spectrum(Run("theory", width=r["width"], act=r["act"], seed=r["seed"]), data)
-        return predicted_progress(cache[key], layer1_rate(r), r["steps"])
+        return cache[key]
+
+    def predict(r: dict) -> float:
+        return predicted_progress(spectrum(r), layer1_rate(r), r["steps"])
 
     def line(label: str, runs: Results) -> None:
         print(f"| {label} | {layer1_rate(runs[0]):.3g} | {np.mean([predict(r) for r in runs]):.3f} | {np.mean([r['prog1'] for r in runs]):.3f} | {np.mean([r['acc'] for r in runs]):.3f} |", flush=True)
@@ -136,6 +145,11 @@ def theory(rows: Results) -> None:
         wide = pick(rows, group="width", width=n, opt="sgd")
         line(f"ReLU, N = {n}, best single rate", tuned(pick(wide, mult="")))
         line(f"ReLU, N = {n}, best layer-1 rate", tuned([r for r in wide if r["mult"]]))
+
+    print("\n| students (one or more RMS) | lr | total layer-1 rate / steps | progress predicted | measured | accuracy |\n" + "|---" * 6 + "|")
+    for (opt, lr, _, _), g in sorted(configs(pick(rows, group="dose")).items()):
+        predicted = np.mean([progress_from_dose(spectrum(r), r["dose1"]) for r in g])
+        print(f"| {opt} | {lr:g} | {np.mean([r['dose1'] / r['steps'] for r in g]):.1f} | {predicted:.3f} | {np.mean([r['prog1'] for r in g]):.3f} | {np.mean([r['acc'] for r in g]):.3f} |")
     print()
 
 
