@@ -44,6 +44,8 @@ def sd(rows: Results, key: str) -> float:
 def tuned(rows: Results, by: str = "acc") -> Results:
     """Seeds of the best configuration: highest mean accuracy (an oracle), or lowest mean loss (what one can do blind)."""
     groups = [g for g in configs(rows).values() if not any(r["diverged"] for r in g)]
+    if not groups:
+        return []
     return max(groups, key=lambda g: mean(g, "acc")) if by == "acc" else min(groups, key=lambda g: mean(g, "fvu"))
 
 
@@ -135,16 +137,6 @@ def report(rows: Results) -> None:
                           f"{b[0]['lr']:g}", show(b), f"{mean(b, 'fvu'):.3f}"])
         table(["student optimizer", "lr (best acc)", "acc", "fvu", "prog1", "move1", "lr (best loss)", "acc", "fvu"], lines)
 
-        band = [r for r in ladder if 0.15 <= r["fvu"] <= 0.25]
-        a, s = pick(band, opt="adam"), pick(band, opt="sgd", mult="")
-        print(f"P1  fvu in [0.15, 0.25]: Adam {mean(a, 'acc'):.3f} (n={len(a)}), SGD {mean(s, 'acc'):.3f} (n={len(s)}), "
-              f"gap {mean(a, 'acc') - mean(s, 'acc'):.3f}  [predicted >= 0.4]\n")
-        print("P1b " + on_the_way_down(tuned(pick(ladder, opt="sgd", mult=""), "fvu"), pick(ladder, opt="adam", lr=3e-4)) + "\n")
-        ok = [r for r in ladder if r["fvu"] < 0.5]
-        fits = {k: isotonic_r2([r[k] for r in ok], [r["acc"] for r in ok], k != "fvu") for k in ("prog1", "fvu", "prog2", "move1", "move2")}
-        print(f"P2  isotonic R2 over {len(ok)} final students with fvu < 0.5: "
-              + ", ".join(f"{k} {v:.3f}" for k, v in fits.items()) + "  [predicted prog1 >= 0.9, fvu <= 0.6]\n")
-
         rms = {k: np.mean([r["grad_rms"][k] for r in pick(ladder, opt="sgd", mult="")]) for k in ("W1", "b1", "W2", "b2", "Wa", "ba")}
         print("First-step gradient RMS: " + ", ".join(f"{k} {v:.2e}" for k, v in rms.items()) + f"; Wa / W1 = {rms['Wa'] / rms['W1']:.0f}\n")
         print("Swapping one trained layer into the initial network (accuracy / fvu):\n")
@@ -168,11 +160,6 @@ def report(rows: Results) -> None:
                 cells.append("diverged" if any(r["diverged"] for r in g) else f"{mean(g, 'acc'):.3f} / {mean(g, 'fvu'):.2f}")
             lines.append([name] + cells)
         table(["sped-up matrix (acc / fvu)", "x1", "x3", "x10", "x30", "x100"], lines)
-        adam, sgd = tuned(pick(ladder, opt="adam")), tuned(pick(ladder, opt="sgd", mult=""))
-        best = {t: tuned([r for r in knob if r["mult"].startswith(t)]) for t in ("W1", "W2", "Wa")}
-        print(f"P3  best W1 knob {show(best['W1'])} = {mean(best['W1'], 'acc') / mean(adam, 'acc'):.0%} of tuned Adam ({show(adam)}) [predicted >= 90%]; "
-              f"over tuned SGD ({show(sgd)}): W2 {mean(best['W2'], 'acc') - mean(sgd, 'acc'):+.3f}, head {mean(best['Wa'], 'acc') - mean(sgd, 'acc'):+.3f} [predicted <= +0.1]\n")
-
         both = ladder + knob
         print("Exploratory, isotonic R2 with the knob students included: " + ", ".join(f"{k} {v:.3f}" for k, v in r2_table(both).items()))
         for key in ("prog1", "prog2", "fvu"):
@@ -180,18 +167,23 @@ def report(rows: Results) -> None:
         print()
 
     if "finer" in groups:
-        print("### Finer learning rates for SGD, and every layer near its own limit (exploratory)\n")
-        fine = ladder + pick(rows, group="finer")
-        lines = [["SGD, one rate", f"{g[0]['lr']:g}", "", show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"] for g in [tuned(pick(fine, opt="sgd", mult=""))]]
-        lines += [["SGD + momentum, one rate", f"{g[0]['lr']:g}", "", show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"] for g in [tuned(pick(fine, opt="sgdm"))]]
-        for (opt, lr, mult, _), g in configs(pick(rows, group="combo")).items():
-            lines.append([{"sgd": "SGD", "sgdm": "SGD + momentum"}[opt], f"{lr:g}", mult, show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"])
-        table(["student", "lr", "multipliers", "acc", "fvu", "prog1", "prog2"], lines)
+        print("### Best of every family, finer grids included (width 256)\n")
+        near = [r for r in rows if r["group"] in ("ladder", "finer", "fineradam", "heavyball")]
+        combos, knobs = pick(rows, group="combo"), pick(rows, group="hbknob")
+        best = [("SGD, one rate", tuned(pick(near, opt="sgd", mult=""))), ("+ bias-corrected momentum", tuned(pick(near, opt="sgdm"))),
+                ("+ momentum as in PyTorch", tuned(pick(near, opt="heavyball"))),
+                ("SGD, first layer sped up", tuned([r for r in pick(rows, group="knob") if r["mult"].startswith("W1=")])),
+                ("SGD, every layer near its limit", tuned(pick(combos, opt="sgd"))),
+                ("momentum as in PyTorch, first layer sped up", tuned(knobs)),
+                ("one RMS for the whole model", tuned(pick(near, opt="global"))), ("one RMS per tensor", tuned(pick(near, opt="tensor"))),
+                ("one RMS per parameter (Adam)", tuned(pick(near, opt="adam")))]
+        table(["student", "setting", "acc", "fvu", "prog1", "prog2"],
+              [[name, f"lr {g[0]['lr']:g} {g[0]['mult']}".strip(), show(g), f"{mean(g, 'fvu'):.3f}", f"{mean(g, 'prog1'):.2f}", f"{mean(g, 'prog2'):.2f}"] for name, g in best if g])
 
     if "heavyball" in groups:
         print("### Momentum without bias correction (torch.optim.SGD style)\n")
         lines = []
-        for lr in sorted({r["lr"] for r in rows if r["opt"] == "heavyball"}):
+        for lr in sorted({r["lr"] for r in pick(rows, group="heavyball")}):
             hb = pick(rows, group="heavyball", lr=lr)
             corrected = pick([r for r in rows if r["group"] in ("ladder", "finer")], opt="sgdm", lr=lr)
             lines.append([f"{lr:g}", f"{show(hb)} / {mean(hb, 'fvu'):.3f}", f"{mean(hb, 'prog1'):.2f}", f"{mean(hb, 'move2'):.2f}",
@@ -249,7 +241,6 @@ def report(rows: Results) -> None:
         chosen = [("SGD", pick(tanh, opt="sgd", mult="", lr=lr)) for lr in (0.03, 0.1, 0.3, 1.0, 3.0)]
         chosen += [("SGD, W1 sped up", pick(tanh, mult="W1=33.3333")), ("Adam", pick(tanh, opt="adam", lr=3e-4))]
         table(["student", "lr", "fvu", "acc", "prog1"], [[name, f"{g[0]['lr']:g} {g[0]['mult']}", f"{mean(g, 'fvu'):.3f}", show(g), f"{mean(g, 'prog1'):.2f}"] for name, g in chosen])
-        print(on_the_way_down(chosen[2][1], chosen[-1][1]) + "\n")
 
     if "long" in groups:
         print("### Ten times the steps\n")
@@ -260,8 +251,85 @@ def report(rows: Results) -> None:
         table(["optimizer", "lr", "1,200 steps (acc / fvu)", "12,000 steps (acc / fvu)", "prog1"], lines)
 
 
+def verdicts(rows: Results) -> None:
+    """Score the predictions of README.md with the criteria written there before the runs. P12 is in curvature.py theory."""
+    ladder, knob = pick(rows, group="ladder"), pick(rows, group="knob")
+    adam, sgd = tuned(pick(ladder, opt="adam")), tuned(pick(ladder, opt="sgd", mult=""))
+    lines = []
+
+    def check(number: str, claim: str, measured: str, holds: bool) -> None:
+        lines.append([number, claim, measured, "yes" if holds else "NO"])
+
+    band = [r for r in ladder if 0.15 <= r["fvu"] <= 0.25]
+    a, s = pick(band, opt="adam"), pick(band, opt="sgd", mult="")
+    gap = mean(a, "acc") - mean(s, "acc")
+    check("1", "fvu in [0.15, 0.25]: Adam - SGD >= 0.4", f"{gap:.3f} (n = {len(a)} and {len(s)})", gap >= 0.4)
+
+    fits = r2_table(ladder)
+    check("2a", "R2 of prog1 >= 0.9", f"{fits['prog1']:.3f}", fits["prog1"] >= 0.9)
+    check("2b", "R2 of fvu <= 0.6", f"{fits['fvu']:.3f}", fits["fvu"] <= 0.6)
+
+    best = {t: tuned([r for r in knob if r["mult"].startswith(t)]) for t in ("W1", "W2", "Wa")}
+    share = mean(best["W1"], "acc") / mean(adam, "acc")
+    check("3a", "best W1 knob >= 90% of Adam", f"{share:.0%}", share >= 0.9)
+    gains = [mean(best[t], "acc") - mean(sgd, "acc") for t in ("W2", "Wa")]
+    check("3b", "W2 or head knob <= SGD + 0.1", f"{gains[0]:+.3f}, {gains[1]:+.3f}", max(gains) <= 0.1)
+
+    frozen = tuned(pick(rows, group="freeze", freeze="W1,b1"))
+    check("4a", "Adam without layer 1: fvu < 0.4", f"{mean(frozen, 'fvu'):.3f}", mean(frozen, "fvu") < 0.4)
+    check("4b", "Adam without layer 1: acc <= 0.35", f"{mean(frozen, 'acc'):.3f}", mean(frozen, "acc") <= 0.35)
+
+    if pick(rows, group="width", width=2048):
+        wide = {n: pick(rows, group="width", width=n) + (ladder if n == 256 else []) for n in (128, 256, 512, 1024, 2048)}
+        slow = {n: tuned(pick(w, opt="sgd", mult="")) for n, w in wide.items()}
+        fast = {n: tuned([r for r in w if r["mult"].startswith("W1=")]) for n, w in wide.items()}
+        check("5a", "SGD: acc(2048) <= acc(128) - 0.1", " ".join(f"{mean(g, 'acc'):.3f}" for g in slow.values()), mean(slow[2048], "acc") <= mean(slow[128], "acc") - 0.1)
+        change = mean(fast[2048], "acc") - mean(fast[128], "acc")
+        check("5b", "SGD with fast W1: change < 0.1", " ".join(f"{mean(g, 'acc'):.3f}" for g in fast.values()), abs(change) < 0.1)
+        rates = [g[0]["lr"] for g in slow.values()]
+        check("5c", "best SGD rate falls with N", " ".join(f"{v:g}" for v in rates) + "; by loss " + " ".join(f"{tuned(pick(w, opt='sgd', mult=''), 'fvu')[0]['lr']:g}" for w in wide.values()), rates[-1] < rates[0])
+        rates = [g[0]["lr"] * float(g[0]["mult"][3:]) for g in fast.values()]
+        check("5d", "best W1 rate constant", " ".join(f"{v:.3g}" for v in rates), max(rates) < 1.01 * min(rates))
+
+    teacher = pick(rows, group="teacher")
+    order = [mean(tuned(g), "acc") for g in (pick(teacher, opt="sgd", mult=""), [r for r in teacher if r["mult"]], pick(teacher, opt="adam"))]
+    check("6", "SGD teacher: SGD < SGD with fast W1 < Adam", " < ".join(f"{v:.3f}" for v in order), order == sorted(order))
+    long = tuned(pick(rows, group="long", opt="sgd"))
+    check("7", "SGD, 10x steps: acc >= 0.6", f"{mean(long, 'acc'):.3f}", mean(long, "acc") >= 0.6)
+
+    wide, big = pick(rows, group="width", width=1024), pick(rows, group="batch")
+    base = tuned(pick(wide, opt="adam"))
+    gain = mean(tuned(pick(rows, group="adamknob")), "acc") - mean(base, "acc")
+    check("8", "N = 1024: fast W1 lifts Adam by >= 0.1", f"{gain:+.3f}", gain >= 0.1)
+    fresh = pick(big, opt="adam", lr=base[0]["lr"])
+    gain = mean(fresh, "acc") - mean(base, "acc")
+    check("9a", "N = 1024: batch 1024 lifts Adam by >= 0.1", f"{gain:+.3f}", gain >= 0.1)
+    change = mean(pick(big, opt="sgd"), "prog1") - mean(pick(wide, mult="W1=133.333"), "prog1")
+    check("9b", "... and moves prog1 of SGD with fast W1 by < 0.05", f"{change:+.3f}", abs(change) < 0.05)
+    change = mean(pick(rows, group="pool"), "acc") - mean(fresh, "acc")
+    check("10", "batch 1024, replayed images: change < 0.05", f"{change:+.3f}", abs(change) < 0.05)
+    hb = tuned(pick(rows, group="heavyball"))
+    check("11", "PyTorch momentum: best rate >= 3, acc >= 0.5", f"rate {hb[0]['lr']:g}, acc {mean(hb, 'acc'):.3f}", hb[0]["lr"] >= 3 and mean(hb, "acc") >= 0.5)
+
+    at = {n: [g for _, g in sorted(configs(pick(rows, group="hbwidth", width=n)).items())] for n in (128, 512, 1024)}
+    jumps = [mean(g[2], "fvu") / mean(g[1], "fvu") for g in at.values()]
+    check("13a", "1.6x the limit: fvu >= 2 times that at 0.8x", ", ".join(f"{v:.1f}" for v in jumps), min(jumps) >= 2)
+    ends = mean(at[128][1], "acc"), mean(at[1024][1], "acc")
+    check("13b", "at 0.8x: acc >= 0.75 (N = 128), <= 0.3 (N = 1024)", f"{ends[0]:.3f}, {ends[1]:.3f}", ends[0] >= 0.75 and ends[1] <= 0.3)
+    combo = tuned(pick(rows, group="hbknob"))
+    check("14", "PyTorch momentum with fast W1: within 0.05 of Adam", f"{mean(combo, 'acc'):.3f} vs {mean(adam, 'acc'):.3f}", abs(mean(combo, "acc") - mean(adam, "acc")) < 0.05)
+
+    print("### Predictions\n")
+    table(["", "written beforehand", "measured", "holds"], lines)
+    print("Same loss, compared on the way down:\n")
+    print("- ReLU, " + on_the_way_down(tuned(pick(ladder, opt="sgd", mult=""), "fvu"), pick(ladder, opt="adam", lr=3e-4)))
+    tanh = pick(rows, group="tanh")
+    print("- tanh, " + on_the_way_down(pick(tanh, opt="sgd", mult="", lr=0.3), pick(tanh, opt="adam", lr=3e-4)) + "\n")
+
+
 if __name__ == "__main__":
     report(load())
+    verdicts(load())
     if "--figures" in sys.argv:
         from figures import draw
 

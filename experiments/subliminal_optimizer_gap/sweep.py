@@ -85,6 +85,9 @@ def build() -> dict[str, list[Run]]:
                        for r in grid("hbwidth", few, width=n, opt="heavyball", lr=[float(f"{f * limit:.3g}") for f in (0.4, 0.8, 1.6)])]
     # Prediction 14: momentum near its limit plus a faster first layer.
     jobs["hbknob"] = grid("hbknob", opt="heavyball", lr=[3.0, 5.0], mult=["W1=3", "W1=10"])
+    jobs["hbwidth2048"] = grid("hbwidth", few, width=2048, opt="heavyball", lr=[0.7])  # 0.8 times its limit of 0.875
+    # Fairness: SGD got many more settings than Adam, so give the normalized rules a finer grid around their best rate.
+    jobs["fineradam"] = grid("fineradam", opt=["global", "tensor", "adam"], lr=[5e-4, 7e-4])
     # Prediction 12: repeat the normalized optimizers of the ladder, now recording the learning rate layer 1 really got.
     jobs["dose"] = grid("dose", opt=["global", "tensor", "adam"], lr=ADAPTIVE_LRS[:3])
     jobs["width256"] = boosted("width", width=256)

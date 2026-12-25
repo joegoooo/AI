@@ -15,7 +15,7 @@ import torch
 from torch.func import jvp, vjp
 
 from analyze import Results, configs, load, pick, tuned
-from sublim import ACTIVATIONS, AUX_HEAD, Mnist, Params, Run, aux_logits, hidden, initial_params, load_mnist, noise, train_teacher
+from sublim import ACTIVATIONS, AUX_HEAD, BODY, Mnist, Params, Run, aux_logits, hidden, initial_params, load_mnist, noise, train_teacher
 
 warnings.filterwarnings("ignore", category=FutureWarning)  # torch.func.jvp still uses torch.jit internally
 LAYERS = {"layer 1": ("W1", "b1"), "layer 2": ("W2", "b2"), "auxiliary head": AUX_HEAD}
@@ -73,6 +73,34 @@ def steepness(widths: list[int], acts=("relu",), seeds=SEEDS[:3]) -> None:
     print()
 
 
+def constant_rates(r: dict) -> dict[str, float]:
+    """Learning rate of each tensor in a run of sgd, sgdm, or heavyball."""
+    names = BODY + AUX_HEAD
+    if r["mult"] == "balance":
+        return {k: r["lr"] / r["grad_rms"][k] for k in names}
+    scale = {k: float(v) for k, v in (kv.split("=") for kv in r["mult"].split(",") if kv)}
+    return {k: r["lr"] * scale.get(k, 1.0) for k in names}
+
+
+def rate_over_limit(r: dict) -> float:
+    """How far the constant rates of a run exceed what the initial curvature allows; steps are unstable above 1.
+
+    A step multiplies the error by 1 - DG, D = the rates, so the largest eigenvalue of sqrt(D) G sqrt(D) must stay
+    below 2, or below 2 (1 + beta) / (1 - beta) with momentum. Bias-corrected momentum opens with a full plain step.
+    """
+    p = initial_params(Run("limit", width=r["width"], m=r["m"], act=r["act"], seed=r["seed"]))
+    gen = torch.Generator().manual_seed(r["seed"] + 4_000_000)
+    root = {k: v**0.5 for k, v in constant_rates(r).items()}
+    product = gauss_newton(p, noise(r["batch"], gen), tuple(root), r["act"])
+
+    def scaled(v: Params) -> Params:
+        w = product({k: root[k] * t for k, t in v.items()})
+        return {k: root[k] * t for k, t in w.items()}
+
+    limit = 2 * 1.9 / 0.1 if r["opt"] == "heavyball" else 2
+    return top_eigenvalue(scaled, {k: p[k] for k in root}, gen) / limit
+
+
 @torch.no_grad()
 def first_layer_spectrum(run: Run, data: Mnist, samples: int = 32768) -> tuple[np.ndarray, np.ndarray]:
     """Curvatures of the first layer, and the share of the teacher's squared displacement found at each of them.
@@ -111,7 +139,12 @@ def progress_from_dose(spectrum: tuple[np.ndarray, np.ndarray], dose: float) -> 
 
 
 def layer1_rate(r: dict) -> float:
-    return r["lr"] * (float(r["mult"][3:]) if r["mult"].startswith("W1=") else 1.0)
+    return constant_rates(r)["W1"]
+
+
+def layer1_dose(r: dict) -> float:
+    """Total learning rate handed to the first layer; recorded for normalized optimizers, implied for the others."""
+    return r["dose1"] if r["opt"] in ("global", "tensor", "adam") else layer1_rate(r) * r["steps"]
 
 
 def theory(rows: Results) -> None:
