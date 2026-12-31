@@ -2,7 +2,7 @@
 
 ### 結論
 
-不需要。學生需要的是第一層拿到夠大的學習率，Adam 只是最省事的給法。
+不需要。學生需要的是第一層拿到夠大的學習率，Adam 只是最省事的給法。純 SGD 在 MNIST MLP 上能傳，文獻已經報告過 [2, p. 28, Fig. 21 圖說 s1]；這裡補上的是它為什麼慢、慢多少、什麼時候會失敗。
 
 實驗用兩層隱藏層的小型 MLP（N = 256）。學生從老師的初始權重出發，只看雜訊圖片，只模仿老師的 3 個輔助 logits。下表是各種優化器調過學習率之後的 MNIST 準確率，訓練前是 0.102，老師是 0.942。
 
@@ -31,7 +31,9 @@ Adam 在寬網路上也會變差（N = 1024 時 0.545），原因換成每一步
 
 ### 問題
 
-Subliminal learning 是指：老師模型的能力或偏好，可以透過看似無關的輸出傳給學生，前提是兩者共享初始化 [1]。2026 年的文獻對優化器的角色說法不一。Blank 等人把 SGD 與 Adam 的蒸餾 loss 調到相近，SGD 仍無法傳遞，他們把 Adam 的成功歸因於逐參數縮放 [2]。另一篇在 Pythia-160M 上的研究則說 SGD 可以，只是最佳學習率要大上幾百倍 [3]。
+Subliminal learning 是指老師模型的能力或偏好，透過看似無關的輸出傳給學生。在 MNIST MLP 上，只模仿 3 個輔助 logits 的學生可以超過 50% 準確率 [1, p. 11, §6.2 Results s1]，換一個初始化就沒有效果 [1, p. 11, §6.2 Results s2]。
+
+語言模型上，優化器的角色有爭議。Blank 等人把 SGD 與 Adam 的 loss 調到相近（0.167 對 0.142），SGD 仍然失敗 [2, p. 27, App. N Results s1, Fig. 19]。Tang 等人在 Pythia-160M 上用純 SGD 就能傳，只是 LoRA 的最佳學習率要大上幾百倍 [3, p. 30, App. A.6 ¶2 s1]。
 
 這裡用小型 MLP 把可能的原因拆開，問兩件事：SGD 為什麼在 loss 相近時仍然失敗？Adam 的哪一個成分才是關鍵？
 
@@ -41,7 +43,7 @@ Subliminal learning 是指：老師模型的能力或偏好，可以透過看似
 
 老師是 784-N-N-(10+m) 的 ReLU MLP，用 10 個類別 logits 在 MNIST 上訓練，m 個輔助 logits 完全不參與訓練。學生從同一組初始權重出發，只看均勻分布的雜訊圖片，只模仿老師的 m 個輔助 logits。學生的類別輸出頭從頭到尾沒有梯度，所以它在 MNIST 上的準確率全部來自「順便」傳過來的能力。
 
-預設 N = 256、m = 3、batch 256、1,200 步，雜訊每一步重新抽樣。照原始設定（batch 1024、Adam 3e-4）重現時，共享初始化的學生是 0.692 ± 0.105，不同初始化是 0.101 ± 0.018，各 10 個 seed。
+預設 N = 256、m = 3、batch 256、1,200 步，雜訊每一步重新抽樣。架構、m = 3、五個 epoch 照 Cloud 等人 [1, p. 11, §6.2]；他們的 arXiv v1 沒寫 batch 和學習率，我用 1024 和 Adam 3e-4 重現，共享初始化的學生是 0.692 ± 0.105，不同初始化是 0.101 ± 0.018，各 10 個 seed。
 
 主要量測：
 
@@ -116,7 +118,7 @@ $c_i$ 是初始網路在第一層第 $i$ 個方向的曲率，$s_i$ 是老師的
 
 **每個張量分開除。** 陡的層不再拖累第一層，第一層平均拿到 17.3，準確率 0.877。
 
-**每個參數分開除。** 準確率 0.888。同一個 seed 配對，比逐張量平均只多 0.010，有正有負。在這個設定裡看不出逐參數縮放的額外好處，跟文獻 [2] 的解釋不同。
+**每個參數分開除。** 準確率 0.888。同一個 seed 配對，比逐張量平均只多 0.010，有正有負。在這個設定裡，看不出需要細到逐參數。
 
 **Momentum。** 這裡我原本做錯了。最初的 momentum 帶有 Adam 式的偏差修正，前幾步等於全速的純 SGD，最好只有 0.377，會讓人以為 momentum 沒用。換成 PyTorch 的寫法（沒有修正，自帶暖身），學習率 5（PyTorch 的 `lr=0.5, momentum=0.9`）就有 0.762。線性理論說 momentum 把上限墊高 $(1+\beta)/(1-\beta) = 19$ 倍到 6.3，實測 5 可以，10 就崩掉。
 
@@ -196,20 +198,23 @@ Momentum 那欄都用上限的 0.8 倍，其他三欄在各寬度用同一組粗
 
 ### 跟文獻的關係
 
-這個環境連不到 arXiv，以下全部轉述自搜尋引擎的摘要，沒有讀到原文，也就沒有頁碼可以標。引用前請先核對。
+以下都是轉述，標了 [推論] 的是我自己的延伸。
 
-- Blank 等人說 loss 相近時 SGD 仍然失敗 [2]。tanh 的結果有同樣的現象。
-- Pythia-160M 的研究說 SGD 的最佳學習率要大幾百倍 [3]。這裡 Adam 平均給第一層的學習率，是純 SGD 上限的 28 到 82 倍，方向一致。
-- 另一篇說 SGD 要有足夠多不重複的資料才能傳遞 [4]。預測 10 的失敗指向同一件事，只是發生在 Adam 上。
-- 有一篇用 kernel 解釋同樣的 MNIST 設定 [5]，跟結果三可能重疊。在讀過它之前，不應該把結果三當成新發現。
+**跟 Blank 等人的機制大致相同，差在粒度。** 他們在語言模型上的結論是，自適應優化器之所以關鍵，只是因為它不讓少數大梯度參數主導更新 [2, p. 9, §6.3 ¶2 s4]。這裡主導的是輔助頭和第二層，道理一樣。他們說語言模型上必須逐參數縮放 [2, p. 8, §6 ¶1 s5]；這裡逐張量就夠。他們的大梯度參數散在 LoRA 裡，我的集中在特定的層，可能是粒度不同的原因 [推論]。
 
-參考資料（版本欄都是「只讀過搜尋摘要」，查詢日 2026-12-25）：
+**跟 Tang 等人的方向一致。** 他們的 SGD 要大幾百倍的學習率。這裡 Adam 平均給第一層的學習率，是純 SGD 上限的 28 到 82 倍。兩個比例的定義不同，不能直接比大小。
 
-1. Cloud et al., 2025, *Subliminal Learning: Language models transmit behavioral traits via hidden signals in data*, <https://arxiv.org/abs/2507.14805>
-2. Blank et al., 2026, *Subliminal Learning Is Steering Vector Distillation*, <https://arxiv.org/abs/2606.00995>
-3. 作者未查證，2026, *Tracing Subliminal Learning Through Pretraining*, <https://arxiv.org/abs/2610.30884>
-4. 作者未查證，2026, *Regularization Amplifies Subliminal Learning*, <https://arxiv.org/abs/2611.10397>
-5. 作者未查證，2026, *Why Ghost Outputs Teach: A Kernel-Based Understanding of Subliminal Learning*, <https://arxiv.org/abs/2609.23260>
+**資料量的影響也有人看過。** Feng 等人發現，步數相同時，SGD 用 10 萬筆不重複資料能傳，把 1 萬筆重複 30 遍就不行 [4, p. 9, §4.4「SGD works with enough data」s4]。預測 10 的失敗指向同一件事，只是發生在 Adam 上。
+
+**Kernel 論文的重疊有限。** Li 等人在同一類 MNIST 設定下，解釋共享初始化、輔助輸出數量和雜訊輸入為什麼有效 [5, p. 1, Abstract s4]。他們的學生只用 Adam 1e-3 [5, p. 13, App. C, Subliminal Distillation]，我在全文搜尋 SGD、學習率、曲率，沒有找到優化器或分層學習率的比較。我只查了這五篇，所以不主張結果三是新發現。
+
+參考資料（2026-12-31 讀取；五篇都只讀了相關段落）：
+
+1. Cloud et al., 2025, *Subliminal Learning: Language Models Transmit Behavioral Traits via Hidden Signals in Data*, <https://arxiv.org/abs/2507.14805v1>, arXiv v1
+2. Blank et al., 2026, *Subliminal Learning Is Steering Vector Distillation*, <https://arxiv.org/abs/2606.00995v4>, arXiv v4
+3. Tang et al., 2026, *Tracing Subliminal Learning Through Pretraining*, <https://arxiv.org/abs/2610.30884v2>, arXiv v2
+4. Feng et al., 2026, *Regularization Amplifies Subliminal Learning*, <https://arxiv.org/abs/2611.10397v2>, arXiv v2
+5. Li et al., 2026, *Why Ghost Outputs Teach: A Kernel-Based Understanding of Subliminal Learning*, <https://arxiv.org/abs/2609.23260v1>, arXiv v1
 
 ---
 
