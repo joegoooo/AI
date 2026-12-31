@@ -106,7 +106,7 @@ def one_curve(rows: Results) -> None:
     from curvature import first_layer_spectrum, layer1_dose, progress_from_dose, rate_over_limit
     from sublim import Run, load_mnist
 
-    names = ("ladder", "finer", "heavyball", "knob", "combo", "hbknob", "dose")
+    names = ("ladder", "finer", "heavyball", "knob", "combo", "hbknob", "dose", "fineradam")
     pool = [r for r in rows if r["group"] in names and not (r["group"] == "ladder" and r["opt"] in ("global", "tensor", "adam"))]
     pool = [g for g in configs(pool).values() if mean(g, "fvu") < 1]
     normalized = lambda r: r["opt"] in ("global", "tensor", "adam")
